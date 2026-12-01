@@ -1,4 +1,8 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+﻿using System;
+using Azure.Core;
+using Azure.Identity;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SFA.DAS.Courses.Api.Infrastructure;
 using SFA.DAS.Courses.Application.Courses.Services;
 using SFA.DAS.Courses.Application.CoursesImport.Services;
@@ -20,7 +24,7 @@ namespace SFA.DAS.Courses.Api.AppStart
             services.AddTransient<IIndexBuilder, CoursesIndexBuilder>();
             services.AddTransient<ISearchManager, CoursesSearchManager>();
             services.AddHttpClient<ISkillsEnglandService, SkillsEnglandService>();
-            services.AddHttpClient<ISlackNotificationService, SlackNotificationService>();
+            services.AddTeamsNotification();
             services.AddTransient<IStandardsImportService, StandardsImportService>();
             services.AddTransient<IStandardsService, StandardsService>();
             services.AddTransient<IStandardsSortOrderService, StandardsSortOrderService>();
@@ -38,6 +42,20 @@ namespace SFA.DAS.Courses.Api.AppStart
             services.AddHttpClient<IDataDownloadService, DataDownloadService>();
 
             AddDatabaseRegistrations(services);
+        }
+
+        public static void AddTeamsNotification(this IServiceCollection services)
+        {
+            services.TryAddSingleton(TimeProvider.System);
+            services.TryAddSingleton<TokenCredential, DefaultAzureCredential>();
+
+            services.AddHttpClient<IReportStore, SharePointReportStore>();
+
+            // the webhook URL contains a secret in its query string, so HttpClient request logging is removed
+            services.AddHttpClient<ITeamsWebhookClient, TeamsWebhookClient>()
+                .RemoveAllLoggers();
+
+            services.AddTransient<IImportNotificationService, TeamsImportNotificationService>();
         }
 
         private static void AddDatabaseRegistrations(IServiceCollection services)

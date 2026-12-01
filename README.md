@@ -69,6 +69,24 @@ dotnet run
 ### Application logs
 Application logs are logged to [Application Insights](https://learn.microsoft.com/en-us/azure/azure-monitor/app/app-insights-overview) and can be viewed using [Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/overview) at https://portal.azure.com
 
+### Standards import failure notifications
+When the standards import fails validation, a report of the validation messages is uploaded to SharePoint and an Adaptive Card linking to it is posted to a Power Automate Workflow webhook, which relays it to Teams. The notification is best effort: a failure to notify is logged and does not change the import outcome.
+
+Configuration is read from the `Courses:TeamsNotification` section. Notifications are disabled when `WebhookUrl` is empty; the report upload is skipped (the card is sent without a link) when `SiteId` or `DriveId` is empty; the user is only mentioned when both `AlertUserId` and `AlertUserDisplayName` are set.
+```
+"Courses": {
+  "TeamsNotification": {
+    "WebhookUrl": "Power Automate Workflow URL (secret)",
+    "SiteId": "SharePoint site id",
+    "DriveId": "SharePoint document library (drive) id",
+    "FolderPath": "Folder within the library, e.g. General/IfATE Validation Reports",
+    "AlertUserId": "Entra object id of the user to mention",
+    "AlertUserDisplayName": "Display name of the user to mention"
+  }
+}
+```
+The API uploads to SharePoint through Microsoft Graph using its managed identity (`DefaultAzureCredential`), which needs the `Sites.Selected` application permission with write access to the site. The webhook URL contains a secret, so HttpClient request logging is disabled for that client.
+
 ## Useful URLs
 
 ### Courses Api
