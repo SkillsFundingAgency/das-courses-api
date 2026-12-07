@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NUnit.Framework;
 using SFA.DAS.Courses.Api.AppStart;
@@ -17,6 +19,7 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
         private TeamsNotificationConfiguration _configuration;
         private SharePointClientSecretHolder _secretHolder;
         private FakeKeyVaultSecretClient _secretClient;
+        private CapturingLogger _logger;
         private SharePointClientSecretLoader _loader;
 
         [SetUp]
@@ -25,10 +28,34 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
             _configuration = new TeamsNotificationConfiguration();
             _secretHolder = new SharePointClientSecretHolder();
             _secretClient = new FakeKeyVaultSecretClient();
+            _logger = new CapturingLogger();
             _loader = new SharePointClientSecretLoader(
                 Options.Create(_configuration),
                 _secretHolder,
-                _secretClient);
+                _secretClient,
+                _logger);
+        }
+
+        private void VerifyErrorLogged(Func<Exception, bool> exceptionMatches)
+        {
+            _logger.ErrorExceptions.Should().ContainSingle().Which.Should().Match<Exception>(e => exceptionMatches(e));
+        }
+
+        private sealed class CapturingLogger : ILogger<SharePointClientSecretLoader>
+        {
+            public List<Exception> ErrorExceptions { get; } = new();
+
+            public IDisposable BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+            {
+                if (logLevel == LogLevel.Error)
+                {
+                    ErrorExceptions.Add(exception);
+                }
+            }
         }
 
         [Test]
@@ -55,41 +82,53 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
         }
 
         [Test]
-        public async Task StartAsync_WhenCrossTenantConfigurationIsIncomplete_ThrowsWithoutRequestingSecret()
+        public async Task StartAsync_WhenCrossTenantConfigurationIsIncomplete_LogsWithoutRequestingSecret()
         {
             ConfigureCrossTenantSettings();
             _configuration.SharePointClientId = null;
 
-            var act = () => _loader.StartAsync(CancellationToken.None);
+            await _loader.StartAsync(CancellationToken.None);
 
-            await act.Should().ThrowAsync<InvalidOperationException>()
-                .WithMessage("SharePointTenantId, SharePointClientId, SharePointClientSecretConfiguration:KeyVaultIdentifier and KeyVaultSecretName must all be configured for cross-tenant SharePoint access.");
+            _secretHolder.Value.Should().BeNull();
             _secretClient.CallCount.Should().Be(0);
+            VerifyErrorLogged(e => e is InvalidOperationException
+                && e.Message == "SharePointTenantId, SharePointClientId, SharePointClientSecretConfiguration:KeyVaultIdentifier and KeyVaultSecretName must all be configured for cross-tenant SharePoint access.");
         }
 
         [Test]
-        public async Task StartAsync_WhenKeyVaultReturnsAnEmptySecret_Throws()
+        public async Task StartAsync_WhenKeyVaultReturnsAnEmptySecret_LogsAndLeavesSecretUnset()
         {
             ConfigureCrossTenantSettings();
             _secretClient.SecretValue = " ";
 
-            var act = () => _loader.StartAsync(CancellationToken.None);
+            await _loader.StartAsync(CancellationToken.None);
 
-            await act.Should().ThrowAsync<InvalidOperationException>()
-                .WithMessage("The SharePoint client secret retrieved from Key Vault is empty.");
+            _secretHolder.Value.Should().BeNull();
+            VerifyErrorLogged(e => e.Message == "The SharePoint client secret retrieved from Key Vault is empty.");
         }
 
         [Test]
-        public async Task StartAsync_WhenKeyVaultRequestFails_PropagatesTheFailure()
+        public async Task StartAsync_WhenKeyVaultRequestFails_LogsTheFailureAndDoesNotThrow()
         {
             ConfigureCrossTenantSettings();
             var exception = new InvalidOperationException("Key Vault unavailable");
             _secretClient.Exception = exception;
 
+            await _loader.StartAsync(CancellationToken.None);
+
+            _secretHolder.Value.Should().BeNull();
+            VerifyErrorLogged(e => ReferenceEquals(e, exception));
+        }
+
+        [Test]
+        public async Task StartAsync_WhenCancelled_PropagatesTheCancellation()
+        {
+            ConfigureCrossTenantSettings();
+            _secretClient.Exception = new OperationCanceledException();
+
             var act = () => _loader.StartAsync(CancellationToken.None);
 
-            var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
-            thrown.Which.Should().BeSameAs(exception);
+            await act.Should().ThrowAsync<OperationCanceledException>();
         }
 
         private void ConfigureCrossTenantSettings()

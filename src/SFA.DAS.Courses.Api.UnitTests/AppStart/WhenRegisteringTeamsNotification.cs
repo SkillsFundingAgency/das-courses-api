@@ -106,7 +106,7 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
         [TestCase("tenant", "client", null, "secret")]
         [TestCase("tenant", "client", "vault", null)]
         [TestCase("tenant", "client", "vault", "secret")]
-        public void Then_Incomplete_Cross_Tenant_Settings_Throw_Without_Falling_Back(
+        public async Task Then_Incomplete_Cross_Tenant_Settings_Fail_On_Token_Request_Without_Falling_Back(
             string tenantId, string clientId, string keyVaultIdentifier, string keyVaultSecretName)
         {
             using var provider = BuildProvider(stubSharePointCredential: false);
@@ -120,9 +120,13 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
                     KeyVaultSecretName = keyVaultSecretName
                 };
 
-            var act = () => provider.GetRequiredKeyedService<TokenCredential>(AddServiceRegistrationExtension.SharePointCredentialKey);
+            // resolving must not throw, otherwise the import service could not be constructed
+            var credential = provider.GetRequiredKeyedService<TokenCredential>(AddServiceRegistrationExtension.SharePointCredentialKey);
+            credential.Should().BeOfType<MisconfiguredTokenCredential>();
 
-            act.Should().Throw<InvalidOperationException>().WithMessage(
+            var act = async () => await credential.GetTokenAsync(new TokenRequestContext(["scope"]), CancellationToken.None);
+
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage(
                 "SharePointTenantId, SharePointClientId and SharePointClientSecretConfiguration:KeyVaultIdentifier and KeyVaultSecretName must all be configured for cross-tenant SharePoint access, and the secret must be loaded.");
         }
 

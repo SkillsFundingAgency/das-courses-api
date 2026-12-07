@@ -96,7 +96,8 @@ namespace SFA.DAS.Courses.Api.AppStart
 
             if (Array.Exists(crossTenantSettings, value => string.IsNullOrWhiteSpace(value)))
             {
-                throw new InvalidOperationException(
+                // deferred to token acquisition so a bad configuration cannot stop the import service being constructed
+                return new MisconfiguredTokenCredential(
                     "SharePointTenantId, SharePointClientId and SharePointClientSecretConfiguration:KeyVaultIdentifier and KeyVaultSecretName must all be configured for cross-tenant SharePoint access, and the secret must be loaded.");
             }
 
