@@ -91,7 +91,6 @@ Configuration is read from the `Courses:TeamsNotification` section. Notification
   }
 }
 ```
-When SharePoint is in the API tenant, the API uses its App Service managed identity (`DefaultAzureCredential`). For a different tenant, configure `SharePointTenantId`, `SharePointClientId` and `SharePointClientSecretConfiguration` (`KeyVaultIdentifier` and `KeyVaultSecretName`). At startup, the API's managed identity reads the secret from Key Vault and uses it with `ClientSecretCredential` for Microsoft Graph; grant that identity permission to read the secret. Never put the secret value in Azure Table configuration or log it, and rotate it before expiry. Restart the API after changing the secret so the cached credential is replaced. Partial cross-tenant configuration fails rather than falling back to the API tenant identity. The app registration must be provisioned and admin-consented in the SharePoint tenant with Microsoft Graph application permission `Sites.Selected`; a SharePoint administrator must then grant that app `write` on the required site. This authentication is for Microsoft Graph, not the SharePoint REST API. The webhook URL contains a secret, so HttpClient request logging is disabled for that client.
 
 ## Useful URLs
 
