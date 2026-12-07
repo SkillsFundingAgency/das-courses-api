@@ -46,15 +46,23 @@ namespace SFA.DAS.Courses.Api.AppStart
             AddDatabaseRegistrations(services);
         }
 
+        public const string SharePointCredentialKey = "SharePoint";
+
         public static void AddTeamsNotification(this IServiceCollection services)
         {
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<IKeyVaultSecretClient, AzureKeyVaultSecretClient>();
             services.AddSingleton<SharePointClientSecretHolder>();
             services.AddHostedService<SharePointClientSecretLoader>();
-            services.TryAddSingleton<TokenCredential>(CreateSharePointCredential);
 
-            services.AddHttpClient<IReportStore, SharePointReportStore>();
+            // keyed so it never competes with the unkeyed TokenCredential used for database access
+            services.TryAddKeyedSingleton<TokenCredential>(SharePointCredentialKey, (serviceProvider, _) => CreateSharePointCredential(serviceProvider));
+
+            services.AddHttpClient<IReportStore, SharePointReportStore>()
+                .AddTypedClient<IReportStore>((httpClient, serviceProvider) => new SharePointReportStore(
+                    httpClient,
+                    serviceProvider.GetRequiredKeyedService<TokenCredential>(SharePointCredentialKey),
+                    serviceProvider.GetRequiredService<IOptions<TeamsNotificationConfiguration>>()));
 
             // the webhook URL contains a secret in its query string, so HttpClient request logging is removed
             services.AddHttpClient<ITeamsWebhookClient, TeamsWebhookClient>()

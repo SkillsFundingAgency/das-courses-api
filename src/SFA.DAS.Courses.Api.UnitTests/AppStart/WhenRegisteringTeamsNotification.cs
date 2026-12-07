@@ -9,6 +9,7 @@ using Azure.Identity;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Moq;
 using NUnit.Framework;
 using SFA.DAS.Courses.Api.AppStart;
 using SFA.DAS.Courses.Domain.Configuration;
@@ -34,13 +35,25 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
                 WebhookUrl = "https://webhook.example/invoke?sig=secret"
             };
 
+            _provider = BuildProvider(stubSharePointCredential: true);
+        }
+
+        // a stubbed credential keeps tests that don't exercise credential selection from constructing a real DefaultAzureCredential
+        private ServiceProvider BuildProvider(bool stubSharePointCredential)
+        {
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddSingleton<IOptions<TeamsNotificationConfiguration>>(Options.Create(_configuration));
+
+            if (stubSharePointCredential)
+            {
+                services.AddKeyedSingleton(AddServiceRegistrationExtension.SharePointCredentialKey, new Mock<TokenCredential>().Object);
+            }
+
             services.AddTeamsNotification();
             services.AddHttpClient(nameof(ITeamsWebhookClient)).ConfigurePrimaryHttpMessageHandler(() => _handler);
 
-            _provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+            return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         }
 
         [TearDown]
@@ -56,21 +69,36 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
         }
 
         [Test]
-        public void Then_The_Default_Credential_Is_Used_Without_Cross_Tenant_Settings()
+        public void Then_The_Report_Store_Uses_The_SharePoint_Credential_And_Not_The_Database_Credential()
         {
-            _provider.GetRequiredService<TokenCredential>()
-                .Should().BeOfType<DefaultAzureCredential>();
+            var sharePointCredential = _provider.GetRequiredKeyedService<TokenCredential>(AddServiceRegistrationExtension.SharePointCredentialKey);
+            var databaseCredential = new Mock<TokenCredential>().Object;
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IOptions<TeamsNotificationConfiguration>>(Options.Create(_configuration));
+            services.AddKeyedSingleton(AddServiceRegistrationExtension.SharePointCredentialKey, sharePointCredential);
+            services.AddTeamsNotification();
+            services.AddSingleton(databaseCredential);
+            using var provider = services.BuildServiceProvider();
+
+            provider.GetRequiredService<TokenCredential>().Should().BeSameAs(databaseCredential);
+            provider.GetRequiredKeyedService<TokenCredential>(AddServiceRegistrationExtension.SharePointCredentialKey)
+                .Should().BeSameAs(sharePointCredential);
+
+            using var scope = provider.CreateScope();
+            scope.ServiceProvider.GetRequiredService<IReportStore>().Should().BeOfType<SharePointReportStore>();
         }
 
         [Test]
         public void Then_The_Client_Secret_Credential_Is_Used_For_Cross_Tenant_Access()
         {
-            ConfigureCrossTenantSettings();
+            using var provider = BuildProvider(stubSharePointCredential: false);
+            ConfigureCrossTenantSettings(provider);
 
-            var credential = _provider.GetRequiredService<TokenCredential>();
+            var credential = provider.GetRequiredKeyedService<TokenCredential>(AddServiceRegistrationExtension.SharePointCredentialKey);
 
             credential.Should().BeOfType<ClientSecretCredential>();
-            _provider.GetRequiredService<TokenCredential>().Should().BeSameAs(credential);
+            provider.GetRequiredKeyedService<TokenCredential>(AddServiceRegistrationExtension.SharePointCredentialKey).Should().BeSameAs(credential);
         }
 
         [TestCase("tenant", null, "vault", "secret")]
@@ -81,6 +109,7 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
         public void Then_Incomplete_Cross_Tenant_Settings_Throw_Without_Falling_Back(
             string tenantId, string clientId, string keyVaultIdentifier, string keyVaultSecretName)
         {
+            using var provider = BuildProvider(stubSharePointCredential: false);
             _configuration.SharePointTenantId = tenantId;
             _configuration.SharePointClientId = clientId;
             _configuration.SharePointClientSecretConfiguration = keyVaultIdentifier == null && keyVaultSecretName == null
@@ -91,7 +120,7 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
                     KeyVaultSecretName = keyVaultSecretName
                 };
 
-            var act = () => _provider.GetRequiredService<TokenCredential>();
+            var act = () => provider.GetRequiredKeyedService<TokenCredential>(AddServiceRegistrationExtension.SharePointCredentialKey);
 
             act.Should().Throw<InvalidOperationException>().WithMessage(
                 "SharePointTenantId, SharePointClientId and SharePointClientSecretConfiguration:KeyVaultIdentifier and KeyVaultSecretName must all be configured for cross-tenant SharePoint access, and the secret must be loaded.");
@@ -112,7 +141,7 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
             _handler.CallCount.Should().Be(1);
         }
 
-        private void ConfigureCrossTenantSettings()
+        private void ConfigureCrossTenantSettings(ServiceProvider provider)
         {
             _configuration.SharePointTenantId = "11111111-1111-1111-1111-111111111111";
             _configuration.SharePointClientId = "22222222-2222-2222-2222-222222222222";
@@ -121,7 +150,7 @@ namespace SFA.DAS.Courses.Api.UnitTests.AppStart
                 KeyVaultIdentifier = "example-vault",
                 KeyVaultSecretName = "SharePointClientSecret"
             };
-            _provider.GetRequiredService<SharePointClientSecretHolder>().Value = "test-only-client-secret";
+            provider.GetRequiredService<SharePointClientSecretHolder>().Value = "test-only-client-secret";
         }
 
         private class CountingHandler : HttpMessageHandler
