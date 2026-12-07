@@ -3,11 +3,13 @@ using Azure.Core;
 using Azure.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using SFA.DAS.Courses.Api.Infrastructure;
 using SFA.DAS.Courses.Application.Courses.Services;
 using SFA.DAS.Courses.Application.CoursesImport.Services;
 using SFA.DAS.Courses.Data.Repository;
 using SFA.DAS.Courses.Data.Search;
+using SFA.DAS.Courses.Domain.Configuration;
 using SFA.DAS.Courses.Domain.Interfaces;
 using SFA.DAS.Courses.Infrastructure.Api;
 using SFA.DAS.Courses.Infrastructure.FileHelper;
@@ -47,7 +49,10 @@ namespace SFA.DAS.Courses.Api.AppStart
         public static void AddTeamsNotification(this IServiceCollection services)
         {
             services.TryAddSingleton(TimeProvider.System);
-            services.TryAddSingleton<TokenCredential, DefaultAzureCredential>();
+            services.TryAddSingleton<IKeyVaultSecretClient, AzureKeyVaultSecretClient>();
+            services.AddSingleton<SharePointClientSecretHolder>();
+            services.AddHostedService<SharePointClientSecretLoader>();
+            services.TryAddSingleton<TokenCredential>(CreateSharePointCredential);
 
             services.AddHttpClient<IReportStore, SharePointReportStore>();
 
@@ -56,6 +61,41 @@ namespace SFA.DAS.Courses.Api.AppStart
                 .RemoveAllLoggers();
 
             services.AddTransient<IImportNotificationService, TeamsImportNotificationService>();
+        }
+
+        private static TokenCredential CreateSharePointCredential(IServiceProvider serviceProvider)
+        {
+            var configuration = serviceProvider
+                .GetRequiredService<IOptions<TeamsNotificationConfiguration>>()
+                .Value;
+
+            var keyVaultConfiguration = configuration.SharePointClientSecretConfiguration;
+            var secret = serviceProvider.GetRequiredService<SharePointClientSecretHolder>().Value;
+            var crossTenantSettings = new[]
+            {
+                configuration.SharePointTenantId,
+                configuration.SharePointClientId,
+                keyVaultConfiguration?.KeyVaultIdentifier,
+                keyVaultConfiguration?.KeyVaultSecretName,
+                secret
+            };
+            var hasCrossTenantSetting = Array.Exists(crossTenantSettings, value => !string.IsNullOrWhiteSpace(value));
+
+            if (!hasCrossTenantSetting)
+            {
+                return new DefaultAzureCredential();
+            }
+
+            if (Array.Exists(crossTenantSettings, value => string.IsNullOrWhiteSpace(value)))
+            {
+                throw new InvalidOperationException(
+                    "SharePointTenantId, SharePointClientId and SharePointClientSecretConfiguration:KeyVaultIdentifier and KeyVaultSecretName must all be configured for cross-tenant SharePoint access, and the secret must be loaded.");
+            }
+
+            return new ClientSecretCredential(
+                configuration.SharePointTenantId,
+                configuration.SharePointClientId,
+                secret);
         }
 
         private static void AddDatabaseRegistrations(IServiceCollection services)

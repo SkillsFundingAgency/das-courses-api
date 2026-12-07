@@ -9,6 +9,11 @@
         public string AlertUserId { get; set; }
         public string AlertUserDisplayName { get; set; }
 
+        // Used when SharePoint is hosted in a tenant different from the API.
+        public string SharePointTenantId { get; set; }
+        public string SharePointClientId { get; set; }
+        public SharePointClientSecretConfiguration SharePointClientSecretConfiguration { get; set; }
+
         public bool IsEnabled => !string.IsNullOrWhiteSpace(WebhookUrl);
 
         public bool IsReportUploadConfigured =>
