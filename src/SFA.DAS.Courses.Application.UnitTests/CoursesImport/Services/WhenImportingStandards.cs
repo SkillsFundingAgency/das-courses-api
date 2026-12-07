@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AutoFixture.NUnit4;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Moq;
 using NUnit.Framework;
 using SFA.DAS.Courses.Application.CoursesImport.Services;
@@ -550,13 +551,13 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
         }
 
         [Test, RecursiveMoqAutoData]
-        public async Task Then_Slack_Notification_Sent_With_All_Errors_When_Standard_Import_Prevented_Due_To_Errors(
+        public async Task Then_Notification_Sent_With_All_Errors_When_Standard_Import_Prevented_Due_To_Errors(
             [Frozen] Mock<IRouteRepository> routeRepository,
             [Frozen] Mock<IRouteImportRepository> routeImportRepository,
             [Frozen] Mock<IStandardRepository> standardRepository,
             [Frozen] Mock<IStandardImportRepository> standardImportRepository,
             [Frozen] Mock<ISkillsEnglandService> service,
-            [Frozen] Mock<ISlackNotificationService> slackNotificationService,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
             StandardsImportService standardsImportService)
         {
             // Arrange
@@ -590,21 +591,70 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
             await standardsImportService.ImportDataIntoStaging();
 
             // Assert
-            slackNotificationService
-                .Verify(s => s.UploadFile(
+            importNotificationService
+                .Verify(s => s.NotifyValidationFailure(
                     It.Is<List<string>>(p => p.Exists(s => s.Contains("E1001")) && p.Exists(s => s.Contains("E1002")) && p.Exists(s => s.Contains("E1003"))),
-                    It.IsAny<string>(), It.IsAny<string>()));
+                    It.IsAny<int>()));
         }
 
         [Test, RecursiveMoqAutoData]
-        public async Task Then_If_Standard_Has_Standard_Error_Current_Standard_Is_Retained_And_Slack_Notification_Is_Sent(
+        public async Task Then_If_Notification_Fails_And_Import_Has_Errors_Then_Import_Remains_Failed(
+            [Frozen] Mock<IRouteRepository> routeRepository,
+            [Frozen] Mock<IRouteImportRepository> routeImportRepository,
+            [Frozen] Mock<IStandardRepository> standardRepository,
+            [Frozen] Mock<IStandardImportRepository> standardImportRepository,
+            [Frozen] Mock<ISkillsEnglandService> service,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
+            [Frozen] Mock<ILogger<StandardsImportService>> logger,
+            StandardsImportService standardsImportService)
+        {
+            // Arrange - an EXXXX validation error prevents the import regardless of notification outcome
+            var apprenticeships = new List<Apprenticeship>
+            {
+                CreateValidImportedApprenticeship(101, "ST0101", "1.0", "Title 1", Status.ApprovedForDelivery, "Route 1", "Option 1"),
+                CreateValidImportedApprenticeship(102, "102", "1.0", "Title 2", Status.ApprovedForDelivery, "Route 1", "Option 2") // bad referenceNumber format
+            };
+
+            routeRepository
+                .Setup(s => s.GetAll())
+                .ReturnsAsync(new List<Domain.Entities.Route>());
+
+            standardRepository
+                .Setup(s => s.GetStandards(null))
+                .ReturnsAsync(new List<Domain.Entities.Standard>());
+
+            service
+                .Setup(x => x.GetCourseImports())
+                .ReturnsAsync(new SkillsEnglandStandardsResult
+                {
+                    Apprenticeships = apprenticeships,
+                    FoundationApprenticeships = new List<FoundationApprenticeship>(),
+                    ApprenticeshipUnits = new List<ApprenticeshipUnit>()
+                });
+
+            importNotificationService
+                .Setup(s => s.NotifyValidationFailure(It.IsAny<List<string>>(), It.IsAny<int>()))
+                .ThrowsAsync(new InvalidOperationException("notification failed"));
+
+            // Act
+            var result = await standardsImportService.ImportDataIntoStaging();
+
+            // Assert - the import stays failed because of the EXXXX error; the notification failure doesn't change that
+            result.Success.Should().BeFalse();
+            result.ValidationMessages.Should().Contain(m => m.Contains("E1002"));
+            standardImportRepository.Verify(x => x.InsertMany(It.IsAny<List<StandardImport>>()), Times.Never);
+            VerifyNotificationFailureLogged(logger);
+        }
+
+        [Test, RecursiveMoqAutoData]
+        public async Task Then_If_Standard_Has_Standard_Error_Current_Standard_Is_Retained_And_Notification_Is_Sent(
             [Frozen] Mock<IRouteRepository> routeRepository,
             [Frozen] Mock<IRouteImportRepository> routeImportRepository,
             [Frozen] Mock<IStandardRepository> standardRepository,
             [Frozen] Mock<IStandardImportRepository> standardImportRepository,
             [Frozen] Mock<ISkillsEnglandService> service,
             [Frozen] Mock<ICoursesDataContext> mockCoursesDataContext,
-            [Frozen] Mock<ISlackNotificationService> slackNotificationService,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
             StandardsImportService standardsImportService)
         {
             // Arrange
@@ -653,21 +703,21 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
             // Assert
             standardImportRepository.Verify(x => x.InsertMany(It.Is<List<StandardImport>>(s => s.Exists(p => p.IfateReferenceNumber == "ST0103" && p.Title == "Title 3")))); // previous title retained
 
-            slackNotificationService
-                .Verify(s => s.UploadFile(
+            importNotificationService
+                .Verify(s => s.NotifyValidationFailure(
                     It.Is<List<string>>(p => p.Exists(s => s.Contains("S1008"))),
-                    It.IsAny<string>(), It.IsAny<string>()));
+                    It.IsAny<int>()));
         }
 
         [Test, RecursiveMoqAutoData]
-        public async Task Then_If_Standard_Has_Warning_Then_Standard_Is_Imported_And_Slack_Notification_Is_Sent(
+        public async Task Then_If_Standard_Has_Warning_Then_Standard_Is_Imported_And_Notification_Is_Sent(
             [Frozen] Mock<IRouteRepository> routeRepository,
             [Frozen] Mock<IRouteImportRepository> routeImportRepository,
             [Frozen] Mock<IStandardRepository> standardRepository,
             [Frozen] Mock<IStandardImportRepository> standardImportRepository,
             [Frozen] Mock<ISkillsEnglandService> service,
             [Frozen] Mock<ICoursesDataContext> mockCoursesDataContext,
-            [Frozen] Mock<ISlackNotificationService> slackNotificationService,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
             StandardsImportService standardsImportService)
         {
             // Arrange
@@ -720,20 +770,151 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
             // Assert
             standardImportRepository.Verify(x => x.InsertMany(It.Is<List<StandardImport>>(s => s.Exists(p => p.IfateReferenceNumber == "ST0103" && p.Title == "Title New 3")))); // new title imported
 
-            slackNotificationService
-                .Verify(s => s.UploadFile(
+            importNotificationService
+                .Verify(s => s.NotifyValidationFailure(
                     It.Is<List<string>>(p => p.Exists(s => s.Contains("W1001"))),
-                    It.IsAny<string>(), It.IsAny<string>()));
+                    It.IsAny<int>()));
         }
 
         [Test, RecursiveMoqAutoData]
-        public async Task Then_If_Standard_Has_Duplicated_LarsCode_Then_No_Standards_Imported_And_Slack_Notification_Is_Sent(
+        public async Task Then_If_Notification_Fails_And_Import_Has_Only_Standard_Errors_Or_Warnings_Then_Import_Succeeds(
+            [Frozen] Mock<IRouteRepository> routeRepository,
+            [Frozen] Mock<IStandardRepository> standardRepository,
+            [Frozen] Mock<IStandardImportRepository> standardImportRepository,
+            [Frozen] Mock<ISkillsEnglandService> service,
+            [Frozen] Mock<ICoursesDataContext> mockCoursesDataContext,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
+            [Frozen] Mock<ILogger<StandardsImportService>> logger,
+            StandardsImportService standardsImportService)
+        {
+            // Arrange
+            SetupTransaction(mockCoursesDataContext);
+
+            var apprenticeships = new List<Apprenticeship>
+            {
+                CreateValidImportedApprenticeship(101, "ST0101", "1.0", "Title 1", Status.ApprovedForDelivery, "Route 1", "Option 1"),
+                CreateValidImportedApprenticeship(0, "ST0103", "1.0", "Title New 3", Status.ApprovedForDelivery, "Route 2", "Option 3") // blank title is invalid
+            };
+
+            apprenticeships[1].PublishDate = DateTime.Now.AddDays(-14);
+
+            var currentRoutes = new List<Domain.Entities.Route>
+            {
+                new Domain.Entities.Route { Id = 1, Name = "Route 1", Active = true},
+                new Domain.Entities.Route { Id = 2, Name = "Route 2", Active = true}
+            };
+
+            var currentStandards = new List<Domain.Entities.Standard>
+            {
+                GetValidStandard("101", "ST0101", "1.0", "Title 1", Status.ApprovedForDelivery, 1, "Option 1"),
+                GetValidStandard("0", "ST0103", "1.0", "Title 3", Status.ApprovedForDelivery, 2, "Option 1")
+            };
+
+            currentStandards[1].PublishDate = DateTime.Now.AddDays(-14);
+
+            routeRepository
+                .Setup(s => s.GetAll())
+                .ReturnsAsync(currentRoutes);
+
+            standardRepository
+                .Setup(s => s.GetStandards(null))
+                .ReturnsAsync(currentStandards);
+
+            service
+                .Setup(x => x.GetCourseImports())
+                .ReturnsAsync(new SkillsEnglandStandardsResult
+                {
+                    Apprenticeships = apprenticeships,
+                    FoundationApprenticeships = new List<FoundationApprenticeship>(),
+                    ApprenticeshipUnits = new List<ApprenticeshipUnit>()
+                });
+
+            importNotificationService
+                .Setup(s => s.NotifyValidationFailure(It.IsAny<List<string>>(), It.IsAny<int>()))
+                .ThrowsAsync(new InvalidOperationException("notification failed"));
+
+            // Act
+            var result = await standardsImportService.ImportDataIntoStaging();
+
+            // Assert
+            result.Success.Should().BeTrue();
+            result.ValidationMessages.Should().Contain(m => m.Contains("W1001"));
+            standardImportRepository.Verify(x => x.InsertMany(It.IsAny<List<StandardImport>>()), Times.Once);
+            VerifyNotificationFailureLogged(logger);
+        }
+
+        [Test, RecursiveMoqAutoData]
+        public async Task Then_A_No_Op_Notification_Service_Does_Not_Change_Warning_Import_Outcome(
+            [Frozen] Mock<IRouteRepository> routeRepository,
+            [Frozen] Mock<IStandardRepository> standardRepository,
+            [Frozen] Mock<IStandardImportRepository> standardImportRepository,
+            [Frozen] Mock<ISkillsEnglandService> service,
+            [Frozen] Mock<ICoursesDataContext> mockCoursesDataContext,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
+            StandardsImportService standardsImportService)
+        {
+            SetupTransaction(mockCoursesDataContext);
+
+            var apprenticeships = new List<Apprenticeship>
+            {
+                CreateValidImportedApprenticeship(101, "ST0101", "1.0", "Title 1", Status.ApprovedForDelivery, "Route 1", "Option 1"),
+                CreateValidImportedApprenticeship(0, "ST0103", "1.0", "Title 3", Status.ApprovedForDelivery, "Route 2", "Option 3")
+            };
+            apprenticeships[1].PublishDate = DateTime.Now.AddDays(-14);
+
+            routeRepository
+                .Setup(repository => repository.GetAll())
+                .ReturnsAsync(new List<Domain.Entities.Route>
+                {
+                    new Domain.Entities.Route { Id = 1, Name = "Route 1", Active = true },
+                    new Domain.Entities.Route { Id = 2, Name = "Route 2", Active = true }
+                });
+            standardRepository
+                .Setup(repository => repository.GetStandards(null))
+                .ReturnsAsync(new List<Domain.Entities.Standard>
+                {
+                    GetValidStandard("101", "ST0101", "1.0", "Title 1", Status.ApprovedForDelivery, 1, "Option 1"),
+                    GetValidStandard("0", "ST0103", "1.0", "Title 3", Status.ApprovedForDelivery, 2, "Option 1")
+                });
+            service
+                .Setup(importService => importService.GetCourseImports())
+                .ReturnsAsync(new SkillsEnglandStandardsResult
+                {
+                    Apprenticeships = apprenticeships,
+                    FoundationApprenticeships = new List<FoundationApprenticeship>(),
+                    ApprenticeshipUnits = new List<ApprenticeshipUnit>()
+                });
+            importNotificationService
+                .Setup(notificationService => notificationService.NotifyValidationFailure(It.IsAny<List<string>>(), It.IsAny<int>()))
+                .Returns(Task.CompletedTask);
+
+            var result = await standardsImportService.ImportDataIntoStaging();
+
+            result.Success.Should().BeTrue();
+            result.ValidationMessages.Should().Contain(message => message.Contains("W1001"));
+            standardImportRepository.Verify(repository => repository.InsertMany(It.IsAny<List<StandardImport>>()), Times.Once);
+        }
+
+        private static void VerifyNotificationFailureLogged(Mock<ILogger<StandardsImportService>> logger)
+        {
+            // error-level logs with the exception are what surface in App Insights
+            logger.Verify(l => l.Log(
+                LogLevel.Error,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.Is<Exception>(e => e.Message == "notification failed"),
+                It.IsAny<Func<It.IsAnyType, Exception, string>>()),
+                Times.Once);
+        }
+
+        [Test, RecursiveMoqAutoData]
+        public async Task Then_If_Standard_Has_Duplicated_LarsCode_Then_No_Standards_Imported_And_Notification_Is_Sent(
             [Frozen] Mock<IRouteRepository> routeRepository,
             [Frozen] Mock<IRouteImportRepository> routeImportRepository,
             [Frozen] Mock<IStandardRepository> standardRepository,
             [Frozen] Mock<IStandardImportRepository> standardImportRepository,
             [Frozen] Mock<ISkillsEnglandService> service,
-            [Frozen] Mock<ISlackNotificationService> slackNotificationService,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
             StandardsImportService standardsImportService)
         {
             // Arrange
@@ -781,27 +962,27 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
             routeImportRepository.Verify(x => x.InsertMany(It.IsAny<List<RouteImport>>()), Times.Never);
             standardImportRepository.Verify(x => x.InsertMany(It.IsAny<List<StandardImport>>()), Times.Never);
 
-            slackNotificationService
-                .Verify(s => s.UploadFile(
+            importNotificationService
+                .Verify(s => s.NotifyValidationFailure(
                     It.Is<List<string>>(p => p.Exists(s => s.Contains("E1004"))),
-                    It.IsAny<string>(), It.IsAny<string>()));
+                    It.IsAny<int>()));
         }
 
         [Test, RecursiveMoqAutoData]
-        public async Task Then_If_Standard_Has_Duplicated_LarsCode_Due_To_Other_Failure_Then_No_Standards_Imported_And_Slack_Notification_Is_Sent(
+        public async Task Then_If_Standard_Has_Duplicated_LarsCode_Due_To_Other_Failure_Then_No_Standards_Imported_And_Notification_Is_Sent(
             [Frozen] Mock<IRouteRepository> routeRepository,
             [Frozen] Mock<IRouteImportRepository> routeImportRepository,
             [Frozen] Mock<IStandardRepository> standardRepository,
             [Frozen] Mock<IStandardImportRepository> standardImportRepository,
             [Frozen] Mock<ISkillsEnglandService> service,
-            [Frozen] Mock<ISlackNotificationService> slackNotificationService,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
             StandardsImportService standardsImportService)
         {
             // Arrange
             var apprenticeships = new List<Apprenticeship>
             {
                 CreateValidImportedApprenticeship(103, "ST0101", "1.0", "Title 1", Status.ApprovedForDelivery, "Route 1", "Option 1"), // lars code swapped with ST0103
-                CreateValidImportedApprenticeship(102, "ST0102", "1.0", "Title 2", Status.ApprovedForDelivery, "Route 1", "Option 2"),
+                CreateValidImportedApprenticeship(102, "ST0102", "1.0", "Title 2", Status.ApprovedForDelivery, "Route 3", "Option 2"), // route has not previously been imported
                 CreateValidImportedApprenticeship(101, "ST0103", "1.0", "", Status.ApprovedForDelivery, "Route 2", "Option 3") // but swap rejected because title is invalid
             };
 
@@ -835,28 +1016,31 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
                     ApprenticeshipUnits = new List<ApprenticeshipUnit>()
                 });
 
+            List<string> reportedMessages = null;
+            importNotificationService
+                .Setup(s => s.NotifyValidationFailure(It.IsAny<List<string>>(), It.IsAny<int>()))
+                .Callback<List<string>, int>((messages, _) => reportedMessages = messages)
+                .Returns(Task.CompletedTask);
+
             // Act
             await standardsImportService.ImportDataIntoStaging();
 
             // Assert
             routeImportRepository.Verify(x => x.InsertMany(It.IsAny<List<RouteImport>>()), Times.Never);
             standardImportRepository.Verify(x => x.InsertMany(It.IsAny<List<StandardImport>>()), Times.Never);
-
-            slackNotificationService
-                .Verify(s => s.UploadFile(
-                    It.Is<List<string>>(p => p.Exists(s => s.Contains("E1004") && p.Exists(s => s.Contains("S1008")))),
-                    It.IsAny<string>(), It.IsAny<string>()));
+            reportedMessages.Select(message => message[..5])
+                .Should().BeEquivalentTo("E1004", "E1004", "S1008", "W1004");
         }
 
         [Test, RecursiveMoqAutoData]
-        public async Task Then_If_Standard_Has_Swapped_LarsCode_Then_Standards_Imported_And_No_Slack_Notification_Is_Sent(
+        public async Task Then_If_Standard_Has_Swapped_LarsCode_Then_Standards_Imported_And_No_Notification_Is_Sent(
             [Frozen] Mock<IRouteRepository> routeRepository,
             [Frozen] Mock<IRouteImportRepository> routeImportRepository,
             [Frozen] Mock<IStandardRepository> standardRepository,
             [Frozen] Mock<IStandardImportRepository> standardImportRepository,
             [Frozen] Mock<ISkillsEnglandService> service,
             [Frozen] Mock<ICoursesDataContext> mockCoursesDataContext,
-            [Frozen] Mock<ISlackNotificationService> slackNotificationService,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
             StandardsImportService standardsImportService)
         {
             // Arrange
@@ -907,10 +1091,10 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
             standardImportRepository.Verify(x => x.InsertMany(It.Is<List<StandardImport>>(s => s.Exists(p => p.IfateReferenceNumber == "ST0102" && p.LarsCode == "102"))));
             standardImportRepository.Verify(x => x.InsertMany(It.Is<List<StandardImport>>(s => s.Exists(p => p.IfateReferenceNumber == "ST0103" && p.LarsCode == "101"))));
 
-            slackNotificationService
-                .Verify(s => s.UploadFile(
+            importNotificationService
+                .Verify(s => s.NotifyValidationFailure(
                     It.IsAny<List<string>>(),
-                    It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+                    It.IsAny<int>()), Times.Never);
         }
 
         [Test, RecursiveMoqAutoData]
@@ -921,7 +1105,7 @@ namespace SFA.DAS.Courses.Application.UnitTests.CoursesImport.Services
             [Frozen] Mock<IStandardImportRepository> standardImportRepository,
             [Frozen] Mock<ISkillsEnglandService> service,
             [Frozen] Mock<ICoursesDataContext> mockCoursesDataContext,
-            [Frozen] Mock<ISlackNotificationService> slackNotificationService,
+            [Frozen] Mock<IImportNotificationService> importNotificationService,
             StandardsImportService standardsImportService)
         {
             // Arrange

@@ -69,6 +69,29 @@ dotnet run
 ### Application logs
 Application logs are logged to [Application Insights](https://learn.microsoft.com/en-us/azure/azure-monitor/app/app-insights-overview) and can be viewed using [Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/overview) at https://portal.azure.com
 
+### Standards import failure notifications
+When the standards import fails validation, a report of the validation messages is uploaded to SharePoint and an Adaptive Card linking to it is posted to a Power Automate Workflow webhook, which relays it to Teams. The notification is best effort: a failure to notify is logged and does not change the import outcome.
+
+Configuration is read from the `Courses:TeamsNotification` section. Notifications are disabled when `WebhookUrl` is empty; the report upload is skipped (the card is sent without a link) when `SiteId` or `DriveId` is empty; the user is only mentioned when both `AlertUserId` and `AlertUserDisplayName` are set.
+```
+"Courses": {
+  "TeamsNotification": {
+    "WebhookUrl": "Power Automate Workflow URL (secret)",
+    "SiteId": "SharePoint site id",
+    "DriveId": "SharePoint document library (drive) id",
+    "FolderPath": "Folder within the library, e.g. General/IfATE Validation Reports",
+    "AlertUserId": "Entra object id or UPN of the user to mention",
+    "AlertUserDisplayName": "Display name of the user to mention",
+    "SharePointTenantId": "Only for cross-tenant SharePoint",
+    "SharePointClientId": "App registration client id in the SharePoint tenant",
+    "SharePointClientSecretConfiguration": {
+      "KeyVaultIdentifier": "Key Vault name containing the app registration client secret",
+      "KeyVaultSecretName": "Name of the app registration client secret in Key Vault"
+    }
+  }
+}
+```
+
 ## Useful URLs
 
 ### Courses Api

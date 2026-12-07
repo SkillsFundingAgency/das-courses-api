@@ -23,7 +23,7 @@ namespace SFA.DAS.Courses.Application.CoursesImport.Services
         private readonly IRouteRepository _routeRepository;
         private readonly IRouteImportRepository _routeImportRepository;
         private readonly ICoursesDataContext _coursesDataContext;
-        private readonly ISlackNotificationService _slackNotificationService;
+        private readonly IImportNotificationService _importNotificationService;
         private readonly ILogger<StandardsImportService> _logger;
 
         public StandardsImportService(
@@ -34,7 +34,7 @@ namespace SFA.DAS.Courses.Application.CoursesImport.Services
             IRouteRepository routeRepository,
             IRouteImportRepository routeImportRepository,
             ICoursesDataContext coursesDataContext,
-            ISlackNotificationService slackNotificationService,
+            IImportNotificationService importNotificationService,
             ILogger<StandardsImportService> logger)
         {
             _skillsEnglandService = skillsEnglandService;
@@ -44,7 +44,7 @@ namespace SFA.DAS.Courses.Application.CoursesImport.Services
             _routeRepository = routeRepository;
             _routeImportRepository = routeImportRepository;
             _coursesDataContext = coursesDataContext;
-            _slackNotificationService = slackNotificationService;
+            _importNotificationService = importNotificationService;
             _logger = logger;
         }
 
@@ -472,7 +472,7 @@ namespace SFA.DAS.Courses.Application.CoursesImport.Services
 
         private async Task<List<string>> ReportValidationFailures(Dictionary<string, ValidationFailures> validationFailures)
         {
-            // if there were any validation issues then report them via the slack notification
+            // if there were any validation issues then report them via the teams notification
             var sortedKeys = validationFailures.Keys.OrderBy(k => k).ToList();
             var allMessages = sortedKeys
                 .SelectMany(key => validationFailures[key].Errors.Select(error => error))
@@ -482,16 +482,28 @@ namespace SFA.DAS.Courses.Application.CoursesImport.Services
 
             if (allMessages.Any())
             {
-                var lastSuccessfulImport = await LastSuccessfullImport() ?? DateTime.UtcNow;
-                await _slackNotificationService.UploadFile(
-                    allMessages,
-                    $"IfATE_Validation_Results_{DateTime.Now.ToFileTimeUtc()}.txt",
-                    $"{_slackNotificationService.FormattedTag()} The standard import from IfATE failed validation, the last successful run was {(DateTime.UtcNow - lastSuccessfulImport).Days} days ago.");
-                
+                await NotifyValidationFailures(allMessages);
+
                 return allMessages;
             }
 
             return null;
+        }
+
+        // a failed notification must never change the outcome of the import
+        private async Task NotifyValidationFailures(List<string> allMessages)
+        {
+            try
+            {
+                var lastSuccessfulImport = await LastSuccessfullImport() ?? DateTime.UtcNow;
+                await _importNotificationService.NotifyValidationFailure(
+                    allMessages,
+                    (DateTime.UtcNow - lastSuccessfulImport).Days);
+            }
+            catch (Exception e)
+            {
+                _logger.LogError(e, "{MethodName} - failed to send the validation failure notification", nameof(NotifyValidationFailures));
+            }
         }
 
         private async Task AuditImport(DateTime timeStarted, int rowsImported)

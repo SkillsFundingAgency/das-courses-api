@@ -10,8 +10,6 @@
         public static string LarsFundingFileName => "Funding.csv";
         public static string LarsSectorSubjectAreaTier2FileName => "SectorSubjectAreaTier2.csv";
         public static string LarsSectorSubjectAreaTier1FileName => "SectorSubjectAreaTier1.csv";
-        public static string SlackStartUploadUrl => "https://slack.com/api/files.getUploadURLExternal";
-        public static string SlackCompleteUploadUrl => "https://slack.com/api/files.completeUploadExternal";
         public static string ProviderRegulationType => "Training Provider";
         public static string EPAORegulationType => "EPAO";
     }
